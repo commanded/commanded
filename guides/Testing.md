@@ -266,7 +266,7 @@ defmodule InMemoryEventStoreCase do
 end
 ```
 
-The reason why your app must be stopped and then started between resetting the event store is to ensure all application processes are restarted with their initial state to prevent state from one test affecting another.
+The reason why your app must be stopped and then started between resetting the event store is to ensure all application processes are restarted with their initial state to prevent state from one test affecting another. To avoid restarts and run tests asynchronously, see [Running tests asynchronously](#running-tests-asynchronously) below.
 
 Use the `InMemoryEventStoreCase` module within any test files that need to use the event store.
 
@@ -290,17 +290,9 @@ Start a named application, and every event handler it needs, under ExUnit's supe
 defmodule MyApp.CommandedCase do
   use ExUnit.CaseTemplate
 
-  setup do
-    # Names must be atoms. Use a fixed name per test module to avoid creating an atom per test.
-    application = Module.concat(__MODULE__, "App")
-    test_pid = self()
-
-    # Called in the projector process, also after a restart.
-    on_start = fn ->
-      Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
-      send(test_pid, :projector_started)
-      :ok
-    end
+  setup %{module: module} do
+    # Tests within a module run one at a time, so one name per test module is enough.
+    application = Module.concat(module, App)
 
     start_supervised!({MyApp.App, name: application})
 
@@ -309,16 +301,16 @@ defmodule MyApp.CommandedCase do
        application: application,
        # Ecto projection checkpoints are keyed by name, so use a distinct name per application.
        name: "#{application}:example_projector",
-       state: %{on_start: on_start}}
+       state: %{test_pid: self()}}
     )
 
-    assert_receive :projector_started
+    assert_receive :projector_started, 5_000
     [application: application]
   end
 end
 ```
 
-The projector grants itself access to the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback:
+The projector grants itself access to the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback, which also runs after a restart:
 
 ```elixir
 defmodule MyApp.ExampleProjector do
@@ -328,7 +320,12 @@ defmodule MyApp.ExampleProjector do
     repo: MyApp.Repo
 
   @impl Commanded.Event.Handler
-  def after_start(%{on_start: on_start}), do: on_start.()
+  def after_start(%{test_pid: test_pid}) do
+    Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
+    send(test_pid, :projector_started)
+    :ok
+  end
+
   def after_start(_state), do: :ok
 end
 ```
@@ -339,9 +336,13 @@ Pass the application name when dispatching commands or using the event store:
 :ok = MyApp.App.dispatch(command, application: application)
 ```
 
-Don't start the default application and handlers in test, so a call that misses the application name fails instead of silently using a shared application. If your code under test dispatches commands itself, it needs to look up the test's application, for example through a function that the test stubs with [Mimic](https://hexdocs.pm/mimic/), whose allowances also reach Phoenix requests and LiveViews.
+Code under test that dispatches commands itself must get the test's application name, for example from a function your test can stub. Don't start the default application and handlers in test, so a call that misses the name fails instead of silently using a shared application.
 
-No reset is needed: each test starts with an empty event store, and ExUnit stops the supervised processes when the test ends. Start the sandbox owner with `Ecto.Adapters.SQL.Sandbox.start_owner!/2` and stop it in `on_exit/1`, as Phoenix's generated `DataCase` does, so projectors stop before their transaction is rolled back. The [commanded_sandbox_example](https://github.com/ftes/commanded_sandbox_example) repository shows the complete setup in a Phoenix application, including browser tests.
+No reset is needed: each test starts with an empty event store, and ExUnit stops the supervised processes when the test ends.
+
+Start the Ecto sandbox owner with `Ecto.Adapters.SQL.Sandbox.start_owner!/2` and stop it in `on_exit/1`, as Phoenix's generated `DataCase` does, so projectors stop before their transaction is rolled back.
+
+The [commanded_sandbox_example](https://github.com/ftes/commanded_sandbox_example) repository shows the complete setup in a Phoenix application, including browser tests.
 
 ---
 
