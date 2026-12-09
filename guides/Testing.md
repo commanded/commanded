@@ -282,65 +282,43 @@ end
 
 ## Running tests asynchronously
 
-Restarting the application or resetting the event store between tests forces tests to run one at a time. Instead you can give each test its own Commanded application, using [dynamic named applications](Commanded.Application.html#module-dynamic-named-applications). Combined with the in-memory event store and the Ecto SQL sandbox, tests can run with `async: true`.
+Restarting the application or resetting the event store between tests forces tests to run one at a time. Instead, give each test its own [dynamic named application](Commanded.Application.html#module-dynamic-named-applications). With the in-memory event store and the Ecto SQL sandbox, tests can then run with `async: true`.
 
-Start a named application, and every event handler it needs, under ExUnit's supervision for each test:
+In your `DataCase`, start the application and its event handlers under ExUnit's supervision:
 
 ```elixir
-defmodule MyApp.CommandedCase do
-  use ExUnit.CaseTemplate
+setup_all context do
+  # Tests within a module run one at a time, so one name per module and parameter set is enough.
+  [application: Module.concat(context.module, "App#{:erlang.phash2(context)}")]
+end
 
-  setup %{module: module} do
-    # Tests within a module run one at a time, so one name per test module is enough.
-    application = Module.concat(module, App)
+setup %{application: application} do
+  start_supervised!({MyApp.App, name: application})
 
-    start_supervised!({MyApp.App, name: application})
+  start_supervised!(
+    {MyApp.ExampleProjector,
+     application: application,
+     # Ecto projection checkpoints are keyed by name.
+     name: "#{application}:example_projector",
+     state: %{test_pid: self()}}
+  )
 
-    start_supervised!(
-      {MyApp.ExampleProjector,
-       application: application,
-       # Ecto projection checkpoints are keyed by name, so use a distinct name per application.
-       name: "#{application}:example_projector",
-       state: %{test_pid: self()}}
-    )
-
-    assert_receive :projector_started, 5_000
-    [application: application]
-  end
+  :ok
 end
 ```
 
-The projector grants itself access to the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback, which also runs after a restart:
+The projector joins the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback, before it handles any event:
 
 ```elixir
-defmodule MyApp.ExampleProjector do
-  use Commanded.Projections.Ecto,
-    application: MyApp.App,
-    name: "example_projector",
-    repo: MyApp.Repo
-
-  @impl Commanded.Event.Handler
-  def after_start(%{test_pid: test_pid}) do
-    Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
-    send(test_pid, :projector_started)
-    :ok
-  end
-
-  def after_start(_state), do: :ok
+@impl Commanded.Event.Handler
+def after_start(%{test_pid: test_pid}) do
+  :ok = Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
 end
+
+def after_start(_state), do: :ok
 ```
 
-Pass the application name when dispatching commands or using the event store:
-
-```elixir
-:ok = MyApp.App.dispatch(command, application: application)
-```
-
-Code under test that dispatches commands itself must get the test's application name, for example from a function your test can stub. Don't start the default application and handlers in test, so a call that misses the name fails instead of silently using a shared application.
-
-No reset is needed: each test starts with an empty event store, and ExUnit stops the supervised processes when the test ends.
-
-Start the Ecto sandbox owner with `Ecto.Adapters.SQL.Sandbox.start_owner!/2` and stop it in `on_exit/1`, as Phoenix's generated `DataCase` does, so projectors stop before their transaction is rolled back.
+Dispatch with `MyApp.App.dispatch(command, application: application)`. Code under test needs the same name, for example from a function your test can stub. Don't start the default application in test, so a missing name fails loudly. ExUnit stops these processes before the sandbox owner from Phoenix's `DataCase` exits, so no reset is needed.
 
 ---
 
