@@ -298,7 +298,7 @@ setup %{application: application} do
   start_supervised!(
     {MyApp.ExampleProjector,
      application: application,
-     # Ecto projection checkpoints are keyed by name.
+     # Ecto projection checkpoints are keyed by name; a shared name blocks concurrent tests.
      name: "#{application}:example_projector",
      state: %{test_pid: self()}}
   )
@@ -318,9 +318,9 @@ end
 def after_start(_state), do: :ok
 ```
 
-Grant any other per-test ownership the same way, for example `Mox.allow/3` or `Mimic.allow/3` if handlers call mocked or stubbed functions.
+If handlers call mocked or stubbed functions, call `Mox.allow/3` or `Mimic.allow/3` there too, and still return `:ok`.
 
-Dispatch with `MyApp.App.dispatch(command, application: application)`. Code under test needs the same name, for example from a function your test can stub. Don't start the default application in test, so a missing name fails loudly. ExUnit stops these processes before the sandbox owner from Phoenix's `DataCase` exits, so no reset is needed.
+Dispatch with `MyApp.App.dispatch(command, application: application, consistency: :strong)`, so it returns after the projector has handled the events (see strong consistency below). Code under test needs the same name, for example from a function your test can stub. Leave the default application out of your supervision tree in test, so a missing name fails loudly. ExUnit stops these processes before a sandbox owner from `Ecto.Adapters.SQL.Sandbox.start_owner!/2`, as in Phoenix's `DataCase`, exits, so no reset is needed.
 
 ---
 
