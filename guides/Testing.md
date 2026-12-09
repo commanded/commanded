@@ -266,7 +266,7 @@ defmodule InMemoryEventStoreCase do
 end
 ```
 
-The reason why your app must be stopped and then started between resetting the event store is to ensure all application processes are restarted with their initial state to prevent state from one test affecting another.
+The reason why your app must be stopped and then started between resetting the event store is to ensure all application processes are restarted with their initial state to prevent state from one test affecting another. To avoid restarts and run tests asynchronously, see [Running tests asynchronously](#running-tests-asynchronously) below.
 
 Use the `InMemoryEventStoreCase` module within any test files that need to use the event store.
 
@@ -277,6 +277,50 @@ defmodule ExampleTest do
   # Define your tests here ...
 end
 ```
+
+---
+
+## Running tests asynchronously
+
+Restarting the application or resetting the event store between tests forces tests to run one at a time. Instead, give each test its own [dynamic named application](Commanded.Application.html#module-dynamic-named-applications). With the in-memory event store and the Ecto SQL sandbox, tests can then run with `async: true`.
+
+In your `DataCase`, start the application and its event handlers under ExUnit's supervision:
+
+```elixir
+setup_all context do
+  # Tests within a module run one at a time, so one name per module and parameter set is enough.
+  [application: Module.concat(context.module, "App#{:erlang.phash2(context)}")]
+end
+
+setup %{application: application} do
+  start_supervised!({MyApp.App, name: application})
+
+  start_supervised!(
+    {MyApp.ExampleProjector,
+     application: application,
+     # Ecto projection checkpoints are keyed by name; a shared name blocks concurrent tests.
+     name: "#{application}:example_projector",
+     state: %{test_pid: self()}}
+  )
+
+  :ok
+end
+```
+
+The projector joins the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback, before it handles any event:
+
+```elixir
+@impl Commanded.Event.Handler
+def after_start(%{test_pid: test_pid}) do
+  :ok = Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
+end
+
+def after_start(_state), do: :ok
+```
+
+If handlers call mocked or stubbed functions, call `Mox.allow/3` or `Mimic.allow/3` there too, and still return `:ok`.
+
+Dispatch with `MyApp.App.dispatch(command, application: application, consistency: :strong)`, so it returns after the projector has handled the events (see strong consistency below). Code under test needs the same name, for example from a function your test can stub. Leave the default application out of your supervision tree in test, so a missing name fails loudly. ExUnit stops these processes before a sandbox owner from `Ecto.Adapters.SQL.Sandbox.start_owner!/2`, as in Phoenix's `DataCase`, exits, so no reset is needed.
 
 ---
 
