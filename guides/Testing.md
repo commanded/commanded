@@ -342,8 +342,6 @@ No reset is needed: each test starts with an empty event store, and ExUnit stops
 
 Start the Ecto sandbox owner with `Ecto.Adapters.SQL.Sandbox.start_owner!/2` and stop it in `on_exit/1`, as Phoenix's generated `DataCase` does, so projectors stop before their transaction is rolled back.
 
-The [commanded_sandbox_example](https://github.com/ftes/commanded_sandbox_example) repository shows the complete setup in a Phoenix application, including browser tests.
-
 ---
 
 #### Using `strong` consistency for tests only
