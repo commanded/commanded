@@ -280,6 +280,71 @@ end
 
 ---
 
+## Running tests asynchronously
+
+Restarting the application or resetting the event store between tests forces tests to run one at a time. Instead you can give each test its own Commanded application, using [dynamic named applications](Commanded.Application.html#module-dynamic-named-applications). Combined with the in-memory event store and the Ecto SQL sandbox, tests can run with `async: true`.
+
+Start a named application, and every event handler it needs, under ExUnit's supervision for each test:
+
+```elixir
+defmodule MyApp.CommandedCase do
+  use ExUnit.CaseTemplate
+
+  setup do
+    # Names must be atoms. Use a fixed name per test module to avoid creating an atom per test.
+    application = Module.concat(__MODULE__, "App")
+    test_pid = self()
+
+    # Called in the projector process, also after a restart.
+    on_start = fn ->
+      Ecto.Adapters.SQL.Sandbox.allow(MyApp.Repo, test_pid, self())
+      send(test_pid, :projector_started)
+      :ok
+    end
+
+    start_supervised!({MyApp.App, name: application})
+
+    start_supervised!(
+      {MyApp.ExampleProjector,
+       application: application,
+       # Ecto projection checkpoints are keyed by name, so use a distinct name per application.
+       name: "#{application}:example_projector",
+       state: %{on_start: on_start}}
+    )
+
+    assert_receive :projector_started
+    [application: application]
+  end
+end
+```
+
+The projector grants itself access to the test's sandbox transaction in its `c:Commanded.Event.Handler.after_start/1` callback:
+
+```elixir
+defmodule MyApp.ExampleProjector do
+  use Commanded.Projections.Ecto,
+    application: MyApp.App,
+    name: "example_projector",
+    repo: MyApp.Repo
+
+  @impl Commanded.Event.Handler
+  def after_start(%{on_start: on_start}), do: on_start.()
+  def after_start(_state), do: :ok
+end
+```
+
+Pass the application name when dispatching commands or using the event store:
+
+```elixir
+:ok = MyApp.App.dispatch(command, application: application)
+```
+
+Don't start the default application and handlers in test, so a call that misses the application name fails instead of silently using a shared application. If your code under test dispatches commands itself, it needs to look up the test's application, for example through a function that the test stubs with [Mimic](https://hexdocs.pm/mimic/), whose allowances also reach Phoenix requests and LiveViews.
+
+No reset is needed: each test starts with an empty event store, and ExUnit stops the supervised processes when the test ends. Start the sandbox owner with `Ecto.Adapters.SQL.Sandbox.start_owner!/2` and stop it in `on_exit/1`, as Phoenix's generated `DataCase` does, so projectors stop before their transaction is rolled back. The [commanded_sandbox_example](https://github.com/ftes/commanded_sandbox_example) repository shows the complete setup in a Phoenix application, including browser tests.
+
+---
+
 #### Using `strong` consistency for tests only
 
 You can configure environment specific consistency setting for Commanded event handlers:
