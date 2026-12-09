@@ -318,6 +318,8 @@ end
 def after_start(_state), do: :ok
 ```
 
+Grant any other per-test ownership the same way, for example `Mox.allow/3` or `Mimic.allow/3` if handlers call mocked or stubbed functions.
+
 Dispatch with `MyApp.App.dispatch(command, application: application)`. Code under test needs the same name, for example from a function your test can stub. Don't start the default application in test, so a missing name fails loudly. ExUnit stops these processes before the sandbox owner from Phoenix's `DataCase` exits, so no reset is needed.
 
 ---
